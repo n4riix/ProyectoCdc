@@ -753,7 +753,7 @@
             placeholder.innerText = 'Cargando imagen...';
             
             img.onload = () => { img.style.display = 'block'; placeholder.style.display = 'none'; };
-            img.onerror = () => { placeholder.innerText = 'No se pudo cargar la imagen.'; img.style.display = 'none'; };
+            img.onerror = () => { placeholder.innerText = 'No se pudo cargar la imagen.'; img.style.display = 'none'; notificarLoteNoDisponible(); };
             
             // Consultar total de páginas antes o en paralelo
             fetch(`/api/imagen_info/${d.archivo}`)
@@ -768,25 +768,35 @@
                 });
 
             cargarImagenDisc(d.archivo, 1);
-            // Marcar visualmente si ya fue aprobada/rechazada
+            // Marcar visualmente y bloquear si ya fue corregida (solo lectura al regresar)
             const btnAprobar = document.getElementById('btn-aprobar-disc');
             const btnRechazar = document.getElementById('btn-rechazar-disc');
-            
-            btnAprobar.style.opacity = '1';
-            btnRechazar.style.opacity = '1';
+            const btnForzar = document.getElementById('btn-forzar-disc');
+            const selClase = document.getElementById('disc-select-clase');
+
+            const yaCorregido = correccionesAprobadasMap[d.linea_indice] !== undefined;
+            btnAprobar.disabled = yaCorregido;
+            btnRechazar.disabled = yaCorregido;
+            btnForzar.disabled = yaCorregido;
+            selClase.disabled = yaCorregido;
+
+            btnAprobar.style.opacity = yaCorregido ? '0.55' : '1';
+            btnRechazar.style.opacity = yaCorregido ? '0.55' : '1';
+            btnForzar.style.opacity = yaCorregido ? '0.55' : '1';
+            btnAprobar.style.cursor = yaCorregido ? 'not-allowed' : 'pointer';
+            btnRechazar.style.cursor = yaCorregido ? 'not-allowed' : 'pointer';
+            btnForzar.style.cursor = yaCorregido ? 'not-allowed' : 'pointer';
+
             btnAprobar.innerText = '✅ Aprobar corrección IA';
             btnRechazar.innerText = '❌ Mantener original';
 
-            if (correccionesAprobadasMap[d.linea_indice] !== undefined) {
+            if (yaCorregido) {
                 if (correccionesAprobadasMap[d.linea_indice] === d.prediccion) {
-                    btnAprobar.innerText = '✅ APROBADO';
-                    btnRechazar.style.opacity = '0.5';
+                    btnAprobar.innerText = '🔒 APROBADO (Guardado)';
                 } else if (correccionesAprobadasMap[d.linea_indice] === d.esperado) {
-                    btnRechazar.innerText = '❌ RECHAZADO';
-                    btnAprobar.style.opacity = '0.5';
+                    btnRechazar.innerText = '🔒 MANTENIDO (Guardado)';
                 } else {
-                    // Forzado manual
-                    btnAprobar.innerText = '✅ APROBADO (Manual)';
+                    btnAprobar.innerText = '🔒 MANUAL (Guardado)';
                 }
             }
 
@@ -804,26 +814,53 @@
             }
         }
 
+        let loteNoDisponibleMostrado = false;
+        function notificarLoteNoDisponible() {
+            if (loteNoDisponibleMostrado) return;
+            loteNoDisponibleMostrado = true;
+            alert("⚠️ El lote ya no se encuentra disponible.\n\nDebes realizar una nueva auditoría.");
+        }
+
+        function guardarCorreccionEnCaliente(lineaIndice, nuevoValor) {
+            fetch(`/api/aplicar_correccion_unitaria/${currentTaskId}`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'X-CSRFToken': csrfToken },
+                body: JSON.stringify({ linea_indice: lineaIndice, nuevo_valor: nuevoValor })
+            })
+            .then(res => res.json())
+            .then(data => { if (data.error) console.error("Error guardando en caliente:", data.error); })
+            .catch(err => console.error("Error de red en caliente:", err));
+        }
+
         document.getElementById('btn-aprobar-disc').addEventListener('click', () => {
             const d = discrepancias[discIndice];
+            if (correccionesAprobadasMap[d.linea_indice] !== undefined) return;
             correccionesAprobadasMap[d.linea_indice] = d.prediccion;
+            guardarCorreccionEnCaliente(d.linea_indice, d.prediccion);
+            mostrarDiscrepancia(discIndice);
             avanzarDiscrepancia();
             actualizarBotonAplicar();
         });
 
         document.getElementById('btn-rechazar-disc').addEventListener('click', () => {
             const d = discrepancias[discIndice];
-            correccionesAprobadasMap[d.linea_indice] = d.esperado; // Mantener original
+            if (correccionesAprobadasMap[d.linea_indice] !== undefined) return;
+            correccionesAprobadasMap[d.linea_indice] = d.esperado;
+            guardarCorreccionEnCaliente(d.linea_indice, d.esperado);
+            mostrarDiscrepancia(discIndice);
             avanzarDiscrepancia();
             actualizarBotonAplicar();
         });
 
         document.getElementById('btn-forzar-disc').addEventListener('click', () => {
             const d = discrepancias[discIndice];
+            if (correccionesAprobadasMap[d.linea_indice] !== undefined) return;
             const selectClase = document.getElementById('disc-select-clase');
             const nuevoValor = selectClase.value;
-            if(nuevoValor) {
+            if (nuevoValor) {
                 correccionesAprobadasMap[d.linea_indice] = nuevoValor;
+                guardarCorreccionEnCaliente(d.linea_indice, nuevoValor);
+                mostrarDiscrepancia(discIndice);
             }
             avanzarDiscrepancia();
             actualizarBotonAplicar();
@@ -1116,7 +1153,7 @@
             placeholder.innerText = 'Cargando imagen...';
             
             img.onload = () => { img.style.display = 'block'; placeholder.style.display = 'none'; };
-            img.onerror = () => { placeholder.innerText = 'No se pudo cargar la imagen del lote.'; img.style.display = 'none'; };
+            img.onerror = () => { placeholder.innerText = 'No se pudo cargar la imagen del lote.'; img.style.display = 'none'; notificarLoteNoDisponible(); };
             
             fetch(`/api/imagen_info/${d.archivo}`)
                 .then(r => r.json())
@@ -1134,20 +1171,32 @@
             // Estado de botones
             const btnAprobar = document.getElementById('btn-aprobar-duda');
             const btnRechazar = document.getElementById('btn-rechazar-duda');
-            btnAprobar.style.opacity = '1';
-            btnRechazar.style.opacity = '1';
+            const btnForzar = document.getElementById('btn-forzar-duda');
+            const selClase = document.getElementById('duda-select-clase');
+
+            const yaCorregido = dudasAprobadasMap[d.linea_indice] !== undefined;
+            btnAprobar.disabled = yaCorregido;
+            btnRechazar.disabled = yaCorregido;
+            btnForzar.disabled = yaCorregido;
+            selClase.disabled = yaCorregido;
+
+            btnAprobar.style.opacity = yaCorregido ? '0.55' : '1';
+            btnRechazar.style.opacity = yaCorregido ? '0.55' : '1';
+            btnForzar.style.opacity = yaCorregido ? '0.55' : '1';
+            btnAprobar.style.cursor = yaCorregido ? 'not-allowed' : 'pointer';
+            btnRechazar.style.cursor = yaCorregido ? 'not-allowed' : 'pointer';
+            btnForzar.style.cursor = yaCorregido ? 'not-allowed' : 'pointer';
+
             btnAprobar.innerText = '✅ IA tiene razón (Aprobar)';
             btnRechazar.innerText = '🛡️ Cdc tiene razón (Mantener)';
 
-            if (dudasAprobadasMap[d.linea_indice] !== undefined) {
+            if (yaCorregido) {
                 if (dudasAprobadasMap[d.linea_indice] === claseSugerida) {
-                    btnAprobar.innerText = '✅ IA CONFIRMADA';
-                    btnRechazar.style.opacity = '0.5';
+                    btnAprobar.innerText = '🔒 IA CONFIRMADA (Guardado)';
                 } else if (dudasAprobadasMap[d.linea_indice] === d.esperado) {
-                    btnRechazar.innerText = '🛡️ ORIGINAL CONFIRMADO';
-                    btnAprobar.style.opacity = '0.5';
+                    btnRechazar.innerText = '🔒 ORIGINAL CONFIRMADO (Guardado)';
                 } else {
-                    btnAprobar.innerText = '✍️ MANUAL ASIGNADO';
+                    btnAprobar.innerText = '🔒 MANUAL ASIGNADO (Guardado)';
                 }
             }
 
@@ -1167,25 +1216,34 @@
 
         document.getElementById('btn-aprobar-duda').addEventListener('click', () => {
             const d = dudas[dudaIndice];
+            if (dudasAprobadasMap[d.linea_indice] !== undefined) return;
             const claseSugerida = limpiarNombrePrediccion(d.prediccion);
             dudasAprobadasMap[d.linea_indice] = claseSugerida;
+            guardarCorreccionEnCaliente(d.linea_indice, claseSugerida);
+            mostrarDuda(dudaIndice);
             avanzarDuda();
             actualizarBotonAplicarDudas();
         });
 
         document.getElementById('btn-rechazar-duda').addEventListener('click', () => {
             const d = dudas[dudaIndice];
+            if (dudasAprobadasMap[d.linea_indice] !== undefined) return;
             dudasAprobadasMap[d.linea_indice] = d.esperado;
+            guardarCorreccionEnCaliente(d.linea_indice, d.esperado);
+            mostrarDuda(dudaIndice);
             avanzarDuda();
             actualizarBotonAplicarDudas();
         });
 
         document.getElementById('btn-forzar-duda').addEventListener('click', () => {
             const d = dudas[dudaIndice];
+            if (dudasAprobadasMap[d.linea_indice] !== undefined) return;
             const selectClase = document.getElementById('duda-select-clase');
             const nuevoValor = selectClase.value;
             if (nuevoValor) {
                 dudasAprobadasMap[d.linea_indice] = nuevoValor;
+                guardarCorreccionEnCaliente(d.linea_indice, nuevoValor);
+                mostrarDuda(dudaIndice);
             }
             avanzarDuda();
             actualizarBotonAplicarDudas();

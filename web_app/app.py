@@ -14,7 +14,12 @@ from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 
 # --- IMPORTACIONES DE TU NÚCLEO (CORE) ---
-from core.db_models import inicializar_base_datos, verificar_usuario, set_estado, get_estado, listar_usuarios, crear_usuario, eliminar_usuario, cambiar_clave_usuario
+from core.db_models import (
+    inicializar_base_datos, verificar_usuario, set_estado, get_estado,
+    listar_usuarios, crear_usuario, eliminar_usuario, cambiar_clave_usuario,
+    cambiar_rol_usuario, eliminar_lote_auditoria, cancelar_lote_auditoria,
+    listar_lotes_auditoria
+)
 from core.inventory import (
     obtener_inventario_tipos_documentales, obtener_modelos_conocidos, extension_permitida,
     borrar_todo_el_conocimiento, borrar_conocimiento_proceso, borrar_conocimiento_clase,
@@ -211,10 +216,11 @@ def api_estado_auditoria(task_id):
 @login_requerido
 def api_auditar_lote():
     # Salvaguarda: Evitar múltiples auditorías simultáneas
+    # Primero forzar actualización del estado (el watchdog de listar_lotes_auditoria limpiará huérfanos)
     lotes = listar_lotes_auditoria()
     for lote in lotes:
         if lote['estado'] == 'procesando':
-            return jsonify({"error": "Ya hay una auditoría en curso. Por favor espera a que termine para lanzar otra."}), 400
+            return jsonify({"error": "Ya hay una auditoría en curso. Por favor espera a que termine o cancélala desde el panel de Super Admin."}), 400
 
     task_id = str(uuid.uuid4())
     data = request.get_json(silent=True) or {}
@@ -467,10 +473,12 @@ def api_descargar_reporte(task_id):
     )
 
 def _obtener_lote_dir_activo():
-    """Detecta la ruta del lote activo actualmente."""
-    base_lotes = '/mnt/lote_nuevo'
+    """Detecta la ruta del lote activo actualmente (configurable desde panel superadmin)."""
+    ruta_configurada = get_estado('ruta_lote_auditor')
+    base_lotes = ruta_configurada if (ruta_configurada and os.path.isdir(ruta_configurada)) else '/mnt/lote_nuevo'
+    
     if os.path.isdir(base_lotes):
-        # 1. Si la raíz /mnt/lote_nuevo contiene directamente un archivo de índice
+        # 1. Si la raíz contiene directamente un archivo de índice
         indices_raiz = [f for f in glob.glob(os.path.join(base_lotes, '*.[tT][xX][tT]')) if os.path.basename(f).lower().startswith('indice_')]
         if indices_raiz:
             return base_lotes
@@ -578,6 +586,122 @@ def api_dudas(task_id):
     ]
     return jsonify({"dudas": dudas})
 
+import threading
+_CORRECCION_LOCKS = {}
+_CORRECCION_LOCKS_MUTEX = threading.Lock()
+
+def _get_task_lock(task_id):
+    with _CORRECCION_LOCKS_MUTEX:
+        if task_id not in _CORRECCION_LOCKS:
+            _CORRECCION_LOCKS[task_id] = threading.Lock()
+        return _CORRECCION_LOCKS[task_id]
+
+def _clase_carpeta_segura(nombre_clase):
+    # Mantiene espacios y tildes tal como dataset_global/dataset_pendientes, evitando traversal
+    limpio = str(nombre_clase).replace("/", " ").replace("..", "").strip()
+    return limpio
+
+def _copiar_imagen_pendientes(lote_dir, partes, nuevo_valor):
+    import shutil, time
+    archivo_imagen = partes[15].strip()
+    if not (archivo_imagen.lower().endswith('.tif') or archivo_imagen.lower().endswith('.pdf') or archivo_imagen.lower().endswith('.jpg')):
+        archivo_imagen += '.TIF'
+    ruta_origen = os.path.join(lote_dir, archivo_imagen)
+    if not os.path.exists(ruta_origen):
+        return False
+    clase_dir = _clase_carpeta_segura(nuevo_valor)
+    ruta_destino_dir = os.path.join('/volumen_compartido/dataset_pendientes', clase_dir)
+    os.makedirs(ruta_destino_dir, exist_ok=True)
+    # Evitar duplicar el mismo archivo si ya existe para esa clase
+    ya_existe = any(f.endswith(f"_{archivo_imagen}") or f == archivo_imagen for f in os.listdir(ruta_destino_dir))
+    if not ya_existe:
+        ruta_destino = os.path.join(ruta_destino_dir, f"{int(time.time())}_{archivo_imagen}")
+        shutil.copy2(ruta_origen, ruta_destino)
+        return True
+    return False
+
+def _verificar_umbral_pendientes():
+    dataset_pend = '/volumen_compartido/dataset_pendientes'
+    if not os.path.isdir(dataset_pend):
+        return
+    UMBRAL = 5
+    clases_listas = []
+    for clase in os.listdir(dataset_pend):
+        ruta_c = os.path.join(dataset_pend, clase)
+        if os.path.isdir(ruta_c):
+            archivos = [f for f in os.listdir(ruta_c) if not f.endswith('.txt')]
+            if len(archivos) >= UMBRAL:
+                clases_listas.append(clase)
+    if clases_listas:
+        set_estado('progreso_entrenamiento', '0')
+        set_estado('entrenamiento', 'PROCESANDO')
+        logging.info(f"🚀 ¡Umbral alcanzado en dataset_pendientes! Clases listas: {clases_listas}")
+
+@app.route('/api/aplicar_correccion_unitaria/<task_id>', methods=['POST'])
+@login_requerido
+def api_aplicar_correccion_unitaria(task_id):
+    """Guarda en caliente una corrección individual: actualiza modificado_<indice> sin tocar el original y copia la imagen a dataset_pendientes."""
+    import glob, shutil
+    data = request.get_json() or {}
+    if 'linea_indice' not in data or 'nuevo_valor' not in data:
+        return jsonify({"error": "Faltan parámetros linea_indice o nuevo_valor."}), 400
+
+    num_linea = int(data['linea_indice'])
+    nuevo_valor = str(data['nuevo_valor']).strip()
+
+    lote_dir = _obtener_lote_dir_activo()
+    archivos_indice = [
+        f for f in glob.glob(os.path.join(lote_dir, '*.[tT][xX][tT]'))
+        if os.path.basename(f).lower().startswith('indice_')
+    ]
+    if not archivos_indice:
+        return jsonify({"error": "No se encontró el archivo índice en el lote activo."}), 404
+
+    indice_origen = archivos_indice[0]
+    indice_nombre_base = os.path.basename(indice_origen)
+    auditoria_dir = os.path.join('/volumen_compartido/auditoria_indices', str(task_id))
+    os.makedirs(auditoria_dir, exist_ok=True)
+    indice_original_copia = os.path.join(auditoria_dir, f"original_{indice_nombre_base}")
+    indice_modificado_path = os.path.join(auditoria_dir, f"modificado_{indice_nombre_base}")
+
+    lock = _get_task_lock(str(task_id))
+    with lock:
+        if not os.path.exists(indice_original_copia):
+            shutil.copy2(indice_origen, indice_original_copia)
+        if not os.path.exists(indice_modificado_path):
+            shutil.copy2(indice_origen, indice_modificado_path)
+
+        with open(indice_modificado_path, 'r', encoding='utf-8', errors='ignore') as f:
+            lineas = f.readlines()
+
+        if not (1 <= num_linea <= len(lineas)):
+            return jsonify({"error": f"Línea {num_linea} fuera de rango."}), 400
+
+        linea_actual = lineas[num_linea - 1]
+        reader = csv.reader(io.StringIO(linea_actual))
+        actualizado = False
+        copiado = False
+        for partes in reader:
+            if len(partes) >= 16:
+                copiado = _copiar_imagen_pendientes(lote_dir, partes, nuevo_valor)
+                partes[14] = nuevo_valor
+                out_line = io.StringIO()
+                csv.writer(out_line).writerow(partes)
+                lineas[num_linea - 1] = out_line.getvalue()
+                actualizado = True
+
+        if actualizado:
+            with open(indice_modificado_path, 'w', encoding='utf-8', newline='') as f:
+                f.writelines(lineas)
+            if copiado:
+                try:
+                    _verificar_umbral_pendientes()
+                except Exception as e:
+                    logging.error(f"Error comprobando umbral: {e}")
+
+    logging.info(f"[AUDITOR-HOT] {session.get('usuario')} guardó línea {num_linea} -> {nuevo_valor} (copiado={copiado})")
+    return jsonify({"ok": True, "linea_indice": num_linea, "nuevo_valor": nuevo_valor, "copiado": copiado})
+
 @app.route('/api/aplicar_correcciones/<task_id>', methods=['POST'])
 @login_requerido
 def api_aplicar_correcciones(task_id):
@@ -605,13 +729,14 @@ def api_aplicar_correcciones(task_id):
     from datetime import datetime
     from werkzeug.utils import secure_filename
     
-    backup_dir = '/volumen_compartido/backups_indices'
-    os.makedirs(backup_dir, exist_ok=True)
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     indice_nombre_base = os.path.basename(indice_path)
-    indice_backup_path = os.path.join(backup_dir, f"{indice_nombre_base}.modificado.{timestamp}.bak")
+    auditoria_dir = os.path.join('/volumen_compartido/auditoria_indices', f"{timestamp}_{task_id[:8]}")
+    os.makedirs(auditoria_dir, exist_ok=True)
+    indice_backup_path = os.path.join(auditoria_dir, f"original_{indice_nombre_base}")
+    indice_modificado_path = os.path.join(auditoria_dir, f"modificado_{indice_nombre_base}")
     shutil.copy2(indice_path, indice_backup_path)
-    logging.info(f"Respaldo pre-correcciones creado en: {indice_backup_path}")
+    logging.info(f"Respaldo del índice original guardado en: {indice_backup_path}")
     
     # Leer todas las líneas del archivo original
     with open(indice_path, 'r', encoding='utf-8', errors='ignore') as f:
@@ -666,16 +791,8 @@ def api_aplicar_correcciones(task_id):
                     lineas[num_linea - 1] = output_line.getvalue()
                     cambios_aplicados += 1
     
-    # Truco para evadir errores de permisos: borrar el archivo viejo (la carpeta sí tiene permisos 777)
-    # y crear uno nuevo en su lugar, evitando el PermissionError al intentar sobreescribirlo.
-    try:
-        if os.path.exists(indice_path):
-            os.remove(indice_path)
-    except Exception as e:
-        logging.warning(f"No se pudo eliminar {indice_path} previamente: {e}")
-    
-    # Escribir de vuelta (creará un archivo nuevo con permisos correctos del contenedor)
-    with open(indice_path, 'w', encoding='utf-8', newline='') as f:
+    # Escribir el índice modificado en la carpeta de auditoría (el índice origen permanece intacto)
+    with open(indice_modificado_path, 'w', encoding='utf-8', newline='') as f:
         f.writelines(lineas)
         
     # Verificar umbral de reentrenamiento POR CLASE específica
@@ -698,8 +815,12 @@ def api_aplicar_correcciones(task_id):
     except Exception as e:
         logging.error(f"Error comprobando umbral: {e}")
     
-    logging.info(f"[AUDITOR] {session['usuario']} aplicó {cambios_aplicados} correcciones al índice.")
-    return jsonify({"mensaje": f"Se aplicaron {cambios_aplicados} correcciones al archivo índice.", "cambios": cambios_aplicados})
+    logging.info(f"[AUDITOR] {session['usuario']} aplicó {cambios_aplicados} correcciones. Original intacto; auditado en {auditoria_dir}")
+    return jsonify({
+        "mensaje": f"Se registraron {cambios_aplicados} correcciones (autoaprendizaje activo). El índice original no fue modificado; copia y versión modificada guardadas en {auditoria_dir}.",
+        "cambios": cambios_aplicados,
+        "auditoria_dir": auditoria_dir
+    })
 
 # ==========================================
 # 5. RUTAS DE ADMINISTRACIÓN Y ENTRENAMIENTO
@@ -715,14 +836,62 @@ def admin():
     modelos_conocidos = obtener_modelos_conocidos()
     todos_los_procesos = obtener_todos_los_procesos_disponibles()
 
+    todos_usuarios = listar_usuarios()
+    usuarios_visibles = todos_usuarios if session['rol'] == 'superadmin' else [
+        u for u in todos_usuarios if u.get('rol') != 'superadmin'
+    ]
+
     return render_template(
         'admin.html',
         usuario=session['usuario'],
         rol=session['rol'],
         inventario=inventario,
         modelos_conocidos=modelos_conocidos,
-        todos_los_procesos=todos_los_procesos
+        todos_los_procesos=todos_los_procesos,
+        usuarios=usuarios_visibles
     )
+
+@app.route('/admin/crear_usuario', methods=['POST'])
+@login_requerido
+def admin_crear_usuario_route():
+    if session['rol'] not in ('admin', 'superadmin'):
+        flash("Acceso denegado.", "danger")
+        return redirect(url_for('dashboard'))
+
+    username = request.form.get('username', '').strip()
+    password = request.form.get('password', '').strip()
+    rol_nuevo = request.form.get('rol', 'analista').strip()
+
+    if session['rol'] != 'superadmin' and rol_nuevo not in ('analista', 'admin'):
+        flash("Rol no permitido.", "danger")
+        return redirect(url_for('admin'))
+
+    exito, mensaje = crear_usuario(username, password, rol_nuevo)
+    flash(mensaje, "success" if exito else "danger")
+    return redirect(url_for('admin'))
+
+@app.route('/admin/cambiar_clave', methods=['POST'])
+@login_requerido
+def admin_cambiar_clave_route():
+    if session['rol'] not in ('admin', 'superadmin'):
+        flash("Acceso denegado.", "danger")
+        return redirect(url_for('dashboard'))
+
+    user_id = request.form.get('user_id')
+    nueva_clave = request.form.get('nueva_clave', '').strip()
+    if not user_id or not nueva_clave:
+        flash("Faltan datos para cambiar la contraseña.", "danger")
+        return redirect(url_for('admin'))
+
+    if session['rol'] != 'superadmin':
+        objetivo = next((u for u in listar_usuarios() if str(u.get('id')) == str(user_id)), None)
+        if not objetivo or objetivo.get('rol') == 'superadmin':
+            flash("Acceso denegado.", "danger")
+            return redirect(url_for('admin'))
+
+    exito, mensaje = cambiar_clave_usuario(int(user_id), nueva_clave, session['usuario'], session['rol'])
+    flash(mensaje, "success" if exito else "danger")
+    return redirect(url_for('admin'))
 
 @app.route('/admin/subir_documentos', methods=['POST'])
 @login_requerido
@@ -821,12 +990,23 @@ def superadmin():
         return redirect(url_for('dashboard'))
     modelos_conocidos = obtener_modelos_conocidos()
     usuarios = listar_usuarios()
+    
+    # Configuraciones dinámicas del sistema
+    config_sistema = {
+        'ruta_lote_auditor': get_estado('ruta_lote_auditor', '/mnt/lote_nuevo'),
+        'limite_historial_lotes': get_estado('limite_historial_lotes', '20'),
+        'umbral_confianza_duda': get_estado('umbral_confianza_duda', '60.0')
+    }
+    auditorias = listar_lotes_auditoria()
+    
     return render_template(
         'superadmin.html',
         usuario=session['usuario'],
         rol=session['rol'],
         modelos_conocidos=modelos_conocidos,
-        usuarios=usuarios
+        usuarios=usuarios,
+        config=config_sistema,
+        auditorias=auditorias
     )
 
 @app.route('/superadmin/exportar_ia', methods=['GET'])
@@ -914,6 +1094,10 @@ def importar_ia():
 
         os.remove(tmp_path)
 
+        def _copia_segura(origen, destino):
+            """Copia el contenido del archivo sin intentar duplicar metadatos/timestamps (evita [Errno 1] Operation not permitted)."""
+            shutil.copyfile(origen, destino)
+
         # Restaurar cerebros universales
         ruta_cerebros_zip = os.path.join(tmp_extract, 'cerebros_ia')
         if os.path.isdir(ruta_cerebros_zip):
@@ -921,7 +1105,7 @@ def importar_ia():
                 src = os.path.join(ruta_cerebros_zip, item)
                 dst = os.path.join(ruta_cerebros, item)
                 if os.path.isfile(src):
-                    shutil.copy2(src, dst)
+                    _copia_segura(src, dst)
 
         # Restaurar dataset_global
         ruta_global_zip = os.path.join(tmp_extract, 'dataset_global')
@@ -932,13 +1116,13 @@ def importar_ia():
                 if os.path.isdir(src_clase):
                     os.makedirs(dst_clase, exist_ok=True)
                     for f in os.listdir(src_clase):
-                        shutil.copy2(os.path.join(src_clase, f), os.path.join(dst_clase, f))
+                        _copia_segura(os.path.join(src_clase, f), os.path.join(dst_clase, f))
 
         # Restaurar mapa de procesos si existe en el ZIP
         src_mapa = os.path.join(tmp_extract, 'procesos_map.json')
         dst_mapa = os.path.join(base_dir, '..', 'volumen_compartido', 'procesos_map.json')
         if os.path.isfile(src_mapa):
-            shutil.copy2(src_mapa, dst_mapa)
+            _copia_segura(src_mapa, dst_mapa)
             try:
                 os.chmod(dst_mapa, 0o777)
             except Exception:
@@ -1101,6 +1285,138 @@ def cambiar_clave_route():
     else:
         flash(f"❌ {mensaje}", "danger")
     return redirect(url_for('superadmin'))
+
+@app.route('/superadmin/cambiar_rol', methods=['POST'])
+@login_requerido
+def cambiar_rol_route():
+    if session['rol'] != 'superadmin':
+        flash("Acceso denegado.", "danger")
+        return redirect(url_for('dashboard'))
+    user_id = request.form.get('user_id', '').strip()
+    nuevo_rol = request.form.get('nuevo_rol', '').strip()
+    if not user_id or not nuevo_rol:
+        flash("Datos incompletos.", "danger")
+        return redirect(url_for('superadmin'))
+    exito, mensaje = cambiar_rol_usuario(int(user_id), nuevo_rol, session['usuario'], session['rol'])
+    if exito:
+        flash(f"✅ {mensaje}", "success")
+        logging.info(f"[SUPERADMIN] {session['usuario']} cambió el rol de usuario {user_id} a {nuevo_rol}.")
+    else:
+        flash(f"❌ {mensaje}", "danger")
+    return redirect(url_for('superadmin'))
+
+@app.route('/superadmin/guardar_config', methods=['POST'])
+@login_requerido
+def guardar_config_route():
+    if session['rol'] != 'superadmin':
+        flash("Acceso denegado.", "danger")
+        return redirect(url_for('dashboard'))
+    
+    ruta_lote = request.form.get('ruta_lote_auditor', '').strip()
+    limite_historial = request.form.get('limite_historial_lotes', '').strip()
+    umbral_duda = request.form.get('umbral_confianza_duda', '').strip()
+    
+    # Validar ruta si fue provista
+    if ruta_lote:
+        if not os.path.isdir(ruta_lote):
+            flash(f"⚠️ Advertencia: La ruta '{ruta_lote}' no existe o no es accesible actualmente en el servidor.", "warning")
+        set_estado('ruta_lote_auditor', ruta_lote)
+        
+    if limite_historial.isdigit():
+        set_estado('limite_historial_lotes', str(max(0, int(limite_historial))))
+        
+    try:
+        if umbral_duda:
+            val_u = float(umbral_duda)
+            set_estado('umbral_confianza_duda', str(round(val_u, 1)))
+    except ValueError:
+        pass
+        
+    flash("✅ Parámetros de configuración del sistema actualizados.", "success")
+    logging.info(f"[SUPERADMIN] {session['usuario']} actualizó configuraciones: ruta='{ruta_lote}', limite='{limite_historial}', umbral='{umbral_duda}'")
+    return redirect(url_for('superadmin') + '#tab-configuracion')
+
+@app.route('/superadmin/eliminar_auditoria', methods=['POST'])
+@login_requerido
+def eliminar_auditoria_route():
+    if session['rol'] != 'superadmin':
+        flash("Acceso denegado.", "danger")
+        return redirect(url_for('dashboard'))
+    task_id = request.form.get('task_id', '').strip()
+    if not task_id:
+        flash("ID de auditoría no válido.", "danger")
+        return redirect(url_for('superadmin') + '#tab-auditorias')
+    exito, mensaje = eliminar_lote_auditoria(task_id)
+    if exito:
+        flash(f"✅ {mensaje}", "success")
+        logging.info(f"[SUPERADMIN] {session['usuario']} eliminó auditoría {task_id}.")
+    else:
+        flash(f"❌ {mensaje}", "danger")
+    return redirect(url_for('superadmin') + '#tab-auditorias')
+
+@app.route('/superadmin/cancelar_auditoria', methods=['POST'])
+@login_requerido
+def cancelar_auditoria_route():
+    if session['rol'] != 'superadmin':
+        flash("Acceso denegado.", "danger")
+        return redirect(url_for('dashboard'))
+    task_id = request.form.get('task_id', '').strip()
+    if not task_id:
+        flash("ID de auditoría no válido.", "danger")
+        return redirect(url_for('superadmin') + '#tab-auditorias')
+    
+    # Intentar revocar en Celery (tanto orquestador como tareas hijas activas)
+    try:
+        from celery_app import celery
+        celery.control.revoke(task_id, terminate=True, signal='SIGTERM')
+        # Inspeccionar tareas activas y revocar las que pertenezcan a este lote
+        inspect = celery.control.inspect()
+        active_tasks = inspect.active() or {}
+        for worker, tasks in active_tasks.items():
+            for t in tasks:
+                t_args = t.get('args', [])
+                if t_args and len(t_args) > 0 and str(t_args[0]) == task_id:
+                    sub_id = t.get('id')
+                    if sub_id:
+                        celery.control.revoke(sub_id, terminate=True, signal='SIGTERM')
+    except Exception as e:
+        logging.warning(f"No se pudo revocar tareas Celery de {task_id}: {e}")
+        
+    exito, mensaje = cancelar_lote_auditoria(task_id)
+    # Limpiar flag de auditoría en curso
+    set_estado('tarea_auditoria_activa', '')
+    flash(f"🛑 {mensaje}", "info")
+    logging.info(f"[SUPERADMIN] {session['usuario']} canceló auditoría {task_id}.")
+    return redirect(url_for('superadmin') + '#auditorias')
+
+@app.route('/superadmin/logs_recientes', methods=['GET'])
+@login_requerido
+def superadmin_logs_recientes():
+    if session['rol'] != 'superadmin':
+        return jsonify({"error": "No autorizado"}), 403
+    
+    # Buscar intexus_auditor.log o app.log
+    candidatos = [
+        os.path.join(log_dir, 'intexus_auditor.log'),
+        os.path.join(log_dir, 'app.log')
+    ]
+    log_encontrado = None
+    for c in candidatos:
+        if os.path.exists(c) and os.path.getsize(c) > 0:
+            log_encontrado = c
+            break
+
+    if log_encontrado:
+        try:
+            with open(log_encontrado, 'r', encoding='utf-8', errors='ignore') as f:
+                todas = f.readlines()
+                lineas = todas[-100:]
+        except Exception as e:
+            lineas = [f"Error leyendo archivo de logs: {e}"]
+    else:
+        lineas = ["No hay registros de logs acumulados en el sistema."]
+        
+    return jsonify({"logs": "".join(lineas)})
 
 @app.route('/api/reanudar_lote/<task_id>', methods=['POST'])
 @login_requerido

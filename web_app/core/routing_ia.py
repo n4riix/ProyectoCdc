@@ -84,13 +84,7 @@ def predecir_documento(texto, *args, **kwargs):
         proba = modelo.predict_proba(texto_vectorizado)[0]
         confianza = max(proba)
 
-        clase_regla, confianza_regla, regla_aplicada = aplicar_regla_negocio(
-            list(modelo.classes_), list(proba), texto=texto
-        )
-        if regla_aplicada:
-            print(f"📋 [Regla de Negocio] '{prediccion}' → '{clase_regla}' (política bancaria aplicada)")
-            prediccion = clase_regla
-            confianza = confianza_regla
+        # Clasificación 100% orgánica vía ML (sin reglas manuales)
 
     except AttributeError:
         confianza = 1.0

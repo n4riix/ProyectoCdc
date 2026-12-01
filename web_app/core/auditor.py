@@ -37,6 +37,13 @@ from .db_models import (
 
 def _obtener_lote_dir_activo():
     """Detecta la ruta del lote activo actualmente."""
+    # 0. Prioridad a la montura oficial de produccion CIFS/Red
+    dir_auditoria = '/mnt/Auditoria'
+    if os.path.isdir(dir_auditoria):
+        indices_auditoria = [f for f in glob.glob(os.path.join(dir_auditoria, '*.[tT][xX][tT]')) if os.path.basename(f).lower().startswith('indice_')]
+        if indices_auditoria:
+            return dir_auditoria
+
     base_lotes = '/mnt/lote_nuevo'
     if os.path.isdir(base_lotes):
         # 1. Si la raíz /mnt/lote_nuevo contiene directamente un archivo de índice

@@ -185,6 +185,7 @@
                 <a href="/admin">⚙️ Entrenar IA</a>
             {% endif %}
             <a href="/conocimiento">🧩 Conocimiento IA</a>
+                <a href=\"/usuarios\">👥 Usuarios</a>
             
             {% if rol == 'superadmin' %}
                 <!-- SUBMENÚ DESPLEGABLE DE SUPER ADMIN (Estilo Dropdown Flotante) -->
@@ -195,6 +196,12 @@
                     <div class="nav-dropdown-menu">
                         <a href="javascript:void(0)" onclick="mostrarSubmodulo('tab-usuarios')">
                             👥 Gestión de Usuarios
+                        </a>
+                        <a href="javascript:void(0)" onclick="mostrarSubmodulo('tab-configuracion')">
+                            ⚙️ Parámetros del Sistema
+                        </a>
+                        <a href="javascript:void(0)" onclick="mostrarSubmodulo('tab-auditorias')">
+                            📋 Control de Auditorías
                         </a>
                         <a href="javascript:void(0)" onclick="mostrarSubmodulo('tab-migracion')">
                             📦 Migración de Conocimiento IA
@@ -285,12 +292,19 @@
                                     <tr>
                                         <td><strong>{{ u.username }}</strong></td>
                                         <td>
-                                            {% if u.rol == 'superadmin' %}
-                                                <span class="chip" style="background-color: #d9534f; color: white;">Super Admin</span>
-                                            {% elif u.rol == 'admin' %}
-                                                <span class="chip" style="background-color: var(--color-action-purple); color: white;">Admin</span>
+                                            {% if u.username == usuario %}
+                                                <span class="chip" style="background-color: #d9534f; color: white;">Super Admin (Tú)</span>
                                             {% else %}
-                                                <span class="chip" style="background-color: var(--input-border);">Analista</span>
+                                                <form method="POST" action="/superadmin/cambiar_rol" style="display:inline-flex; align-items: center; gap: 6px;">
+                                                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
+                                                    <input type="hidden" name="user_id" value="{{ u.id }}">
+                                                    <select name="nuevo_rol" class="form-control" style="padding: 2px 8px; font-size: 0.85rem; width: auto; height: 30px;">
+                                                        <option value="analista" {% if u.rol == 'analista' %}selected{% endif %}>Analista</option>
+                                                        <option value="admin" {% if u.rol == 'admin' %}selected{% endif %}>Admin</option>
+                                                        <option value="superadmin" {% if u.rol == 'superadmin' %}selected{% endif %}>Super Admin</option>
+                                                    </select>
+                                                    <button type="submit" class="btn btn-sm" style="background: var(--border-accent); color: white; padding: 2px 8px; font-size: 0.8rem; border-radius: 4px;">Guardar</button>
+                                                </form>
                                             {% endif %}
                                         </td>
                                         <td style="text-align: right;">
@@ -310,6 +324,146 @@
                             </tbody>
                         </table>
                     </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- ============================================================== -->
+        <!-- SUBMÓDULO NUEVO: PARÁMETROS DEL SISTEMA                          -->
+        <!-- ============================================================== -->
+        <div id="tab-configuracion" class="tab-pane">
+            <div class="card" style="border-top: 4px solid var(--border-accent);">
+                <h2 style="margin-top: 0; color: var(--text-heading);">⚙️ Parámetros de Configuración del Sistema</h2>
+                <p style="color: var(--text-main); font-size: 0.95rem;">Ajusta el comportamiento del auditor y la plataforma sin necesidad de modificar el código ni variables de entorno.</p>
+                
+                <form method="POST" action="/superadmin/guardar_config" style="margin-top: 20px;">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
+                    
+                    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 20px;">
+                        <!-- Parámetro 1: Ruta del Auditor -->
+                        <div style="background: rgba(0,0,0,0.05); padding: 18px; border-radius: 8px; border: 1px solid var(--input-border);">
+                            <label style="font-weight: bold; display: block; margin-bottom: 6px; color: var(--text-heading);">
+                                📁 Ruta del Lote Activo para Auditorías:
+                            </label>
+                            <input type="text" name="ruta_lote_auditor" class="form-control" value="{{ config.ruta_lote_auditor }}" style="width: 100%; font-family: monospace;" required>
+                            <small style="display: block; margin-top: 8px; color: var(--text-muted); font-size: 0.85rem;">
+                                Carpeta accesible dentro del contenedor donde se buscan los archivos <code>Indice_*.txt</code> y las imágenes TIF. Rutas válidas recomendadas:<br>
+                                • <code>/mnt/lote_nuevo</code> (montaje por defecto en Dev)<br>
+                                • <code>/volumen_compartido/lotes/nombre_carpeta</code> (carpetas libres de prueba sin reiniciar Docker)<br>
+                                • <code>/mnt/Auditoria</code> (montaje de producción)
+                            </small>
+                        </div>
+
+                        <!-- Parámetro 2: Límite del Historial -->
+                        <div style="background: rgba(0,0,0,0.05); padding: 18px; border-radius: 8px; border: 1px solid var(--input-border);">
+                            <label style="font-weight: bold; display: block; margin-bottom: 6px; color: var(--text-heading);">
+                                📋 Límite de Historial de Auditorías (Lotes):
+                            </label>
+                            <input type="number" name="limite_historial_lotes" class="form-control" value="{{ config.limite_historial_lotes }}" min="0" max="200" style="width: 100%;" required>
+                            <small style="display: block; margin-top: 8px; color: var(--text-muted); font-size: 0.85rem;">
+                                Número máximo de auditorías que el sistema retiene en el historial. Las más antiguas se purgan automáticamente al superar este número. (0 = Sin límite).
+                            </small>
+                        </div>
+
+                        <!-- Parámetro 3: Umbral de Confianza -->
+                        <div style="background: rgba(0,0,0,0.05); padding: 18px; border-radius: 8px; border: 1px solid var(--input-border);">
+                            <label style="font-weight: bold; display: block; margin-bottom: 6px; color: var(--text-heading);">
+                                🎯 Umbral de Confianza para Dudas IA (%):
+                            </label>
+                            <input type="number" step="0.1" min="30.0" max="95.0" name="umbral_confianza_duda" class="form-control" value="{{ config.umbral_confianza_duda|string|replace(',', '.') }}" style="width: 100%;" required>
+                            <small style="display: block; margin-top: 8px; color: var(--text-muted); font-size: 0.85rem;">
+                                Si la IA predice una clase con una confianza menor a este porcentaje, el documento se envía a revisión manual como <strong>DUDA IA</strong>.
+                            </small>
+                        </div>
+                    </div>
+
+                    <div style="margin-top: 25px; text-align: right;">
+                        <button type="submit" class="btn btn-success" style="padding: 10px 24px; font-weight: bold; font-size: 0.95rem;">💾 Guardar Todos los Parámetros</button>
+                    </div>
+                </form>
+
+                <!-- Visor de logs del sistema -->
+                <div style="margin-top: 35px; border-top: 1px solid var(--input-border); padding-top: 20px;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
+                        <h3 style="margin: 0; color: var(--text-heading);">📜 Registros Recientes del Sistema (Logs)</h3>
+                        <button type="button" class="btn btn-sm" onclick="cargarLogsRecientes()" style="background: #444; color: white;">🔄 Actualizar Logs</button>
+                    </div>
+                    <pre id="contenedor-logs-superadmin" style="background: #111; color: #00ff66; padding: 14px; border-radius: 6px; font-size: 0.82rem; max-height: 250px; overflow-y: auto; font-family: monospace; border: 1px solid #333;">Cargando registros...</pre>
+                </div>
+            </div>
+        </div>
+
+        <!-- ============================================================== -->
+        <!-- SUBMÓDULO NUEVO: CONTROL Y PURGA DE AUDITORÍAS                   -->
+        <!-- ============================================================== -->
+        <div id="tab-auditorias" class="tab-pane">
+            <div class="card" style="border-top: 4px solid #f0ad4e;">
+                <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+                    <div>
+                        <h2 style="margin-top: 0; color: var(--text-heading);">📋 Control y Cancelación de Auditorías</h2>
+                        <p style="color: var(--text-main); font-size: 0.95rem; margin-bottom: 0;">Supervisa los lotes en ejecución, cancela auditorías colgadas o elimina auditorías obsoletas del historial.</p>
+                    </div>
+                </div>
+
+                <div style="margin-top: 20px; overflow-x: auto;">
+                    <table class="compact-table" style="width: 100%;">
+                        <thead>
+                            <tr>
+                                <th>ID Tarea</th>
+                                <th>Fecha Inicio</th>
+                                <th>Estado</th>
+                                <th>Total Docs</th>
+                                <th>Procesados</th>
+                                <th>Archivo Índice</th>
+                                <th style="text-align: right;">Acciones Super Admin</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% if auditorias and auditorias|length > 0 %}
+                                {% for a in auditorias %}
+                                    <tr>
+                                        <td><code>{{ a.id[:8] }}...</code></td>
+                                        <td>{{ a.fecha_inicio or 'N/A' }}</td>
+                                        <td>
+                                            {% if a.estado == 'procesando' %}
+                                                <span class="chip" style="background-color: #f0ad4e; color: black; animation: pulse 1.5s infinite;">⏳ Procesando</span>
+                                            {% elif a.estado == 'completado' %}
+                                                <span class="chip" style="background-color: var(--border-accent); color: white;">✔ Completado</span>
+                                            {% elif a.estado == 'cancelado' %}
+                                                <span class="chip" style="background-color: #777; color: white;">🛑 Cancelado</span>
+                                            {% else %}
+                                                <span class="chip" style="background-color: #d9534f; color: white;">❌ {{ a.estado }}</span>
+                                            {% endif %}
+                                        </td>
+                                        <td>{{ a.total_documentos or 0 }}</td>
+                                        <td>{{ a.documentos_procesados or 0 }}</td>
+                                        <td><small>{{ a.archivo_indice or '-' }}</small></td>
+                                        <td style="text-align: right; white-space: nowrap;">
+                                            {% if a.estado == 'procesando' %}
+                                                <form method="POST" action="/superadmin/cancelar_auditoria" style="display:inline;" onsubmit="return confirm('¿Seguro que deseas ABORTAR y CANCELAR la auditoría en proceso {{ a.id[:8] }}?');">
+                                                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
+                                                    <input type="hidden" name="task_id" value="{{ a.id }}">
+                                                    <button type="submit" class="btn btn-sm" style="background: #d9534f; color: white; padding: 4px 10px; font-size: 0.82rem; font-weight: bold;">🛑 Abortar</button>
+                                                </form>
+                                            {% endif %}
+
+                                            <form method="POST" action="/superadmin/eliminar_auditoria" style="display:inline;" onsubmit="return confirm('¿Seguro que deseas eliminar definitivamente esta auditoría y todos sus resultados analizados?');">
+                                                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
+                                                <input type="hidden" name="task_id" value="{{ a.id }}">
+                                                <button type="submit" class="btn btn-sm" style="background: #333; color: #ff7875; border: 1px solid #555; padding: 4px 10px; font-size: 0.82rem;" title="Eliminar del historial">🗑️ Eliminar</button>
+                                            </form>
+                                        </td>
+                                    </tr>
+                                {% endfor %}
+                            {% else %}
+                                <tr>
+                                    <td colspan="7" style="text-align: center; padding: 20px; color: var(--text-muted);">
+                                        No hay auditorías registradas en la base de datos.
+                                    </td>
+                                </tr>
+                            {% endif %}
+                        </tbody>
+                    </table>
                 </div>
             </div>
         </div>
@@ -427,6 +581,14 @@
                 titulo: '👥 Gestión de Usuarios',
                 desc: 'Control de cuentas de acceso, roles (Analista, Admin, Superadmin) y contraseñas del personal.'
             },
+            'tab-configuracion': {
+                titulo: '⚙️ Parámetros de Configuración del Sistema',
+                desc: 'Rutas dinámicas para el auditor, límites de retención del historial y umbrales de confianza IA.'
+            },
+            'tab-auditorias': {
+                titulo: '📋 Control y Cancelación de Auditorías',
+                desc: 'Supervisión en vivo de tareas de auditoría, cancelación de procesos en ejecución y purga manual de lotes.'
+            },
             'tab-migracion': {
                 titulo: '📦 Migración de Conocimiento IA',
                 desc: 'Respaldo, exportación y restauración de los cerebros y modelos de IA en formato ZIP.'
@@ -440,6 +602,21 @@
                 desc: 'Acción crítica irreversible: borra todos los modelos y documentos aprendidos para volver a estado inicial.'
             }
         };
+
+        function cargarLogsRecientes() {
+            const pre = document.getElementById('contenedor-logs-superadmin');
+            if (!pre) return;
+            pre.innerText = 'Cargando registros recientes...';
+            fetch('/superadmin/logs_recientes')
+                .then(r => r.json())
+                .then(d => {
+                    pre.innerText = d.logs || 'Sin registros.';
+                    pre.scrollTop = pre.scrollHeight;
+                })
+                .catch(err => {
+                    pre.innerText = 'Error consultando logs: ' + err.message;
+                });
+        }
 
         function cambiarClave(userId, username) {
             document.getElementById('cambiar-user-id').value = userId;
@@ -462,6 +639,10 @@
                     document.getElementById('descripcion-submodulo').innerText = meta.desc;
                 }
 
+                if (tabId === 'tab-configuracion') {
+                    cargarLogsRecientes();
+                }
+
                 // Persistir en URL hash
                 history.replaceState(null, null, '#' + tabId);
                 localStorage.setItem('superadmin_active_tab', tabId);
@@ -476,6 +657,9 @@
                 mostrarSubmodulo(savedTab);
             } else {
                 mostrarSubmodulo('tab-usuarios');
+            }
+            if (savedTab === 'tab-configuracion') {
+                cargarLogsRecientes();
             }
         });
     </script>

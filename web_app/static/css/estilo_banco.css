@@ -238,6 +238,14 @@ body.dark-mode, [data-theme="dark"] {
 .nav-dropdown-toggle:hover {
     background: rgba(217, 83, 79, 0.15);
 }
+.nav-dropdown-menu::before {
+    content: "";
+    position: absolute;
+    top: -16px;
+    left: 0;
+    right: 0;
+    height: 16px;
+}
 .nav-dropdown-menu {
     visibility: hidden;
     opacity: 0;

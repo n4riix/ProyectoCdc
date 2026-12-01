@@ -98,6 +98,7 @@
                 <a href="/admin" class="nav-active">⚙️ Entrenar IA</a>
             {% endif %}
             <a href="/conocimiento">🧩 Conocimiento IA</a>
+                <a href=\"/usuarios\">👥 Usuarios</a>
 
             {% if rol == 'superadmin' %}
                 <!-- SUBMENÚ DESPLEGABLE DE SUPER ADMIN (Estilo Dropdown Flotante) -->
@@ -269,62 +270,6 @@
             </button>
         </div>
 
-        <div class="card" style="margin-top: 25px;">
-            <h2>👥 Gestión de Usuarios</h2>
-            <p style="color: var(--text-muted); font-size: 0.9rem; margin-bottom: 15px;">
-                Crea nuevos usuarios o actualiza contraseñas existentes.
-            </p>
-
-            <form action="/admin/crear_usuario" method="POST" style="display: grid; grid-template-columns: 1fr 1fr 160px auto; gap: 10px; align-items: end; margin-bottom: 20px;">
-                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                <div>
-                    <label style="display: block; font-size: 0.8rem; margin-bottom: 4px;">Usuario</label>
-                    <input type="text" name="username" class="form-control" placeholder="ej. jperez" required>
-                </div>
-                <div>
-                    <label style="display: block; font-size: 0.8rem; margin-bottom: 4px;">Contraseña</label>
-                    <input type="password" name="password" class="form-control" placeholder="Contraseña inicial" required>
-                </div>
-                <div>
-                    <label style="display: block; font-size: 0.8rem; margin-bottom: 4px;">Rol</label>
-                    <select name="rol" class="form-control" required>
-                        <option value="analista">Analista</option>
-                        <option value="admin">Administrador</option>
-                    </select>
-                </div>
-                <button type="submit" class="btn btn-primary" style="height: 38px;">➕ Crear</button>
-            </form>
-
-            <div style="overflow-x: auto;">
-                <table style="width: 100%; border-collapse: collapse; font-size: 0.9rem;">
-                    <thead>
-                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.15); text-align: left;">
-                            <th style="padding: 8px;">Usuario</th>
-                            <th style="padding: 8px;">Rol</th>
-                            <th style="padding: 8px;">Cambiar Contraseña</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {% for u in usuarios %}
-                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.06);">
-                            <td style="padding: 8px; font-weight: 600;">{{ u.username }}</td>
-                            <td style="padding: 8px;">
-                                {% if u.rol == 'admin' %}Administrador{% elif u.rol == 'superadmin' %}Super Admin{% else %}Analista{% endif %}
-                            </td>
-                            <td style="padding: 8px;">
-                                <form action="/admin/cambiar_clave" method="POST" style="display: flex; gap: 8px; align-items: center;">
-                                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                                    <input type="hidden" name="user_id" value="{{ u.id }}">
-                                    <input type="password" name="nueva_clave" class="form-control" placeholder="Nueva contraseña" required style="max-width: 200px; height: 32px; font-size: 0.85rem;">
-                                    <button type="submit" class="btn btn-secondary" style="height: 32px; padding: 0 12px; font-size: 0.82rem;">🔑 Actualizar</button>
-                                </form>
-                            </td>
-                        </tr>
-                        {% endfor %}
-                    </tbody>
-                </table>
-            </div>
-        </div>
     </div>
 
     <div id="modal-carga" style="display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.85); z-index: 1000; justify-content: center; align-items: center; transition: 0.3s;">

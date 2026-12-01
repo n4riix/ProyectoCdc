@@ -847,9 +847,20 @@ def admin():
         rol=session['rol'],
         inventario=inventario,
         modelos_conocidos=modelos_conocidos,
-        todos_los_procesos=todos_los_procesos,
-        usuarios=usuarios_visibles
+        todos_los_procesos=todos_los_procesos
     )
+
+@app.route('/usuarios')
+@login_requerido
+def usuarios_view():
+    if session['rol'] not in ('admin', 'superadmin'):
+        flash("Acceso denegado.", "danger")
+        return redirect(url_for('dashboard'))
+    todos_usuarios = listar_usuarios()
+    usuarios_visibles = todos_usuarios if session['rol'] == 'superadmin' else [
+        u for u in todos_usuarios if u.get('rol') != 'superadmin'
+    ]
+    return render_template('usuarios.html', usuario=session['usuario'], rol=session['rol'], usuarios=usuarios_visibles)
 
 @app.route('/admin/crear_usuario', methods=['POST'])
 @login_requerido
@@ -864,11 +875,11 @@ def admin_crear_usuario_route():
 
     if session['rol'] != 'superadmin' and rol_nuevo not in ('analista', 'admin'):
         flash("Rol no permitido.", "danger")
-        return redirect(url_for('admin'))
+        return redirect(url_for('usuarios_view'))
 
     exito, mensaje = crear_usuario(username, password, rol_nuevo)
     flash(mensaje, "success" if exito else "danger")
-    return redirect(url_for('admin'))
+    return redirect(url_for('usuarios_view'))
 
 @app.route('/admin/cambiar_clave', methods=['POST'])
 @login_requerido
@@ -881,17 +892,17 @@ def admin_cambiar_clave_route():
     nueva_clave = request.form.get('nueva_clave', '').strip()
     if not user_id or not nueva_clave:
         flash("Faltan datos para cambiar la contraseña.", "danger")
-        return redirect(url_for('admin'))
+        return redirect(url_for('usuarios_view'))
 
     if session['rol'] != 'superadmin':
         objetivo = next((u for u in listar_usuarios() if str(u.get('id')) == str(user_id)), None)
         if not objetivo or objetivo.get('rol') == 'superadmin':
             flash("Acceso denegado.", "danger")
-            return redirect(url_for('admin'))
+            return redirect(url_for('usuarios_view'))
 
     exito, mensaje = cambiar_clave_usuario(int(user_id), nueva_clave, session['usuario'], session['rol'])
     flash(mensaje, "success" if exito else "danger")
-    return redirect(url_for('admin'))
+    return redirect(url_for('usuarios_view'))
 
 @app.route('/admin/subir_documentos', methods=['POST'])
 @login_requerido
@@ -905,7 +916,7 @@ def subir_documentos():
 
     if not clase_doc or not archivos:
         flash("Debe indicar el nombre del tipo documental y seleccionar al menos un archivo.", "danger")
-        return redirect(url_for('admin'))
+        return redirect(url_for('usuarios_view'))
 
     # Procesar procesos ingresados y forzar mayúsculas
     procesos_lista = []
@@ -943,7 +954,7 @@ def subir_documentos():
         mensaje += f" ({invalidos} archivo(s) con formato no válido omitido(s))."
 
     flash(mensaje, "success")
-    return redirect(url_for('admin'))
+    return redirect(url_for('usuarios_view'))
 
 @app.route('/admin/entrenar', methods=['POST'])
 @login_requerido

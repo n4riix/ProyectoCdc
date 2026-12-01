@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <title>Gestión de Usuarios - Auditor Inteligente CDC</title>
+    <link rel="stylesheet" href="/static/css/estilo_banco.css">
+    <script src="/static/js/theme.js"></script>
+</head>
+<body>
+    <div class="navbar">
+        <div class="navbar-brand">
+            <img src="/static/img/logo_blanco.png" alt="Intexus Logo" class="brand-logo logo-dark">
+            <img src="/static/img/logo.png" alt="Intexus Logo" class="brand-logo logo-light">
+            <span class="brand-divider">|</span>
+            <span class="brand-title">Auditor Inteligente CDC</span>
+        </div>
+        <div class="nav-links">
+            <button type="button" id="theme-toggle-btn" class="theme-toggle" title="Cambiar tema">🌓</button>
+            <span style="color: #888; font-size: 13px;">👤 {{ usuario }} ({{ rol }})</span>
+            <a href="/dashboard">🏠 Inicio</a>
+            {% if rol in ['admin', 'superadmin'] %}
+                <a href="/admin">⚙️ Entrenar IA</a>
+                <a href="/conocimiento">🧩 Conocimiento IA</a>
+                <a href="/usuarios" style="color: #fff; text-decoration: underline;">👥 Usuarios</a>
+            {% endif %}
+            {% if rol == 'superadmin' %}
+                <div class="nav-dropdown">
+                    <a href="/superadmin#usuarios" class="nav-dropdown-toggle" style="color: #d9534f; font-weight: bold;">
+                        🛡️ Super Admin <span style="font-size: 0.7rem;">▾</span>
+                    </a>
+                    <div class="nav-dropdown-menu">
+                        <a href="/superadmin#tab-usuarios">👥 Gestión de Usuarios</a>
+                        <a href="/superadmin#tab-migracion">📦 Migración de Conocimiento IA</a>
+                        <a href="/superadmin#tab-desaprender">🧩 Desaprender Conocimientos</a>
+                        <div class="dropdown-divider"></div>
+                        <a href="/superadmin#tab-peligro" class="dropdown-danger" style="color: #ff7875;">☢️ Zona de Peligro (Reset)</a>
+                    </div>
+                </div>
+            {% endif %}
+            <a href="/logout">🚪 Cerrar Sesión</a>
+        </div>
+    </div>
+
+    <div class="container">
+        {% with messages = get_flashed_messages(with_categories=true) %}
+          {% if messages %}
+            {% for category, message in messages %}
+              <div class="alert alert-{{ category }}" style="margin-bottom: 15px;">{{ message }}</div>
+            {% endfor %}
+          {% endif %}
+        {% endwith %}
+
+        <div class="card">
+            <h2>👥 Gestión de Usuarios</h2>
+            <p style="color: var(--text-muted); font-size: 0.9rem; margin-bottom: 15px;">
+                Crea nuevos usuarios o actualiza contraseñas existentes.
+            </p>
+
+            <form action="/admin/crear_usuario" method="POST" style="display: grid; grid-template-columns: 1fr 1fr 160px auto; gap: 10px; align-items: end; margin-bottom: 20px;">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <div>
+                    <label style="display: block; font-size: 0.8rem; margin-bottom: 4px;">Usuario</label>
+                    <input type="text" name="username" class="form-control" placeholder="ej. jperez" required>
+                </div>
+                <div>
+                    <label style="display: block; font-size: 0.8rem; margin-bottom: 4px;">Contraseña</label>
+                    <input type="password" name="password" class="form-control" placeholder="Contraseña inicial" required>
+                </div>
+                <div>
+                    <label style="display: block; font-size: 0.8rem; margin-bottom: 4px;">Rol</label>
+                    <select name="rol" class="form-control" required>
+                        <option value="analista">Analista</option>
+                        <option value="admin">Administrador</option>
+                    </select>
+                </div>
+                <button type="submit" class="btn btn-primary" style="height: 38px;">➕ Crear</button>
+            </form>
+
+            <div style="overflow-x: auto;">
+                <table style="width: 100%; border-collapse: collapse; font-size: 0.9rem;">
+                    <thead>
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.15); text-align: left;">
+                            <th style="padding: 8px;">Usuario</th>
+                            <th style="padding: 8px;">Rol</th>
+                            <th style="padding: 8px;">Cambiar Contraseña</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for u in usuarios %}
+                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.06);">
+                            <td style="padding: 8px; font-weight: 600;">{{ u.username }}</td>
+                            <td style="padding: 8px;">
+                                {% if u.rol == 'admin' %}Administrador{% elif u.rol == 'superadmin' %}Super Admin{% else %}Analista{% endif %}
+                            </td>
+                            <td style="padding: 8px;">
+                                <form action="/admin/cambiar_clave" method="POST" style="display: flex; gap: 8px; align-items: center;">
+                                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                    <input type="hidden" name="user_id" value="{{ u.id }}">
+                                    <input type="password" name="nueva_clave" class="form-control" placeholder="Nueva contraseña" required style="max-width: 200px; height: 32px; font-size: 0.85rem;">
+                                    <button type="submit" class="btn btn-secondary" style="height: 32px; padding: 0 12px; font-size: 0.82rem;">🔑 Actualizar</button>
+                                </form>
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+</body>
+</html>

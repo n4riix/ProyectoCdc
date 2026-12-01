@@ -309,7 +309,7 @@
                         <tr style="border-bottom: 1px solid rgba(255,255,255,0.06);">
                             <td style="padding: 8px; font-weight: 600;">{{ u.username }}</td>
                             <td style="padding: 8px;">
-                                {% if u.rol == 'admin' %}Administrador{% else %}Analista{% endif %}
+                                {% if u.rol == 'admin' %}Administrador{% elif u.rol == 'superadmin' %}Super Admin{% else %}Analista{% endif %}
                             </td>
                             <td style="padding: 8px;">
                                 <form action="/admin/cambiar_clave" method="POST" style="display: flex; gap: 8px; align-items: center;">

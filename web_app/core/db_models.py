@@ -376,14 +376,33 @@ def cambiar_clave_usuario(user_id, nueva_clave, usuario_actual, rol_actual):
     finally:
         conn.close()
 
+def cambiar_rol_usuario(user_id, nuevo_rol, usuario_actual, rol_actual):
+    if rol_actual != 'superadmin': return False, "No autorizado. Solo Superadministradores."
+    if nuevo_rol not in ('superadmin', 'admin', 'analista'): return False, "Rol inválido."
+    conn = obtener_conexion()
+    cursor = obtener_cursor(conn)
+    try:
+        execute_query(cursor, "SELECT username, rol FROM usuarios WHERE id = ?", (user_id,))
+        usuario = fetchone_dict(cursor)
+        if not usuario: return False, "Usuario no encontrado."
+        if usuario['username'] == usuario_actual and nuevo_rol != 'superadmin':
+            return False, "No puedes degradar tu propio rol de Superadministrador."
+        execute_query(cursor, "UPDATE usuarios SET rol = ? WHERE id = ?", (nuevo_rol, user_id))
+        conn.commit()
+        return True, f"Rol de '{usuario['username']}' actualizado a '{nuevo_rol}'."
+    except Exception as e:
+        return False, f"Error: {e}"
+    finally:
+        conn.close()
+
 def crear_lote_auditoria(task_id, total_documentos, archivo_indice=None):
     conn = obtener_conexion()
     cursor = obtener_cursor(conn)
     try:
         if is_postgres:
-            query = "INSERT INTO auditorias_lotes (id, estado, total_documentos, archivo_indice) VALUES (?, ?, ?, ?) ON CONFLICT (id) DO NOTHING"
+            query = "INSERT INTO auditorias_lotes (id, estado, total_documentos, archivo_indice) VALUES (?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET estado = 'procesando', fecha_fin = NULL"
         else:
-            query = "INSERT OR IGNORE INTO auditorias_lotes (id, estado, total_documentos, archivo_indice) VALUES (?, ?, ?, ?)"
+            query = "INSERT INTO auditorias_lotes (id, estado, total_documentos, archivo_indice) VALUES (?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET estado = 'procesando', fecha_fin = NULL"
         
         execute_query(cursor, query, (task_id, 'procesando', total_documentos, archivo_indice))
         conn.commit()
@@ -429,13 +448,24 @@ def guardar_resultado_auditoria(task_id, linea_indice, archivo, matriz, subproce
     finally:
         conn.close()
 
+def _formatear_fechas_lote(lote_dict):
+    if not lote_dict:
+        return lote_dict
+    for campo in ['fecha_inicio', 'fecha_fin']:
+        val = lote_dict.get(campo)
+        if val is not None and hasattr(val, 'strftime'):
+            lote_dict[campo] = val.strftime('%Y-%m-%d %H:%M:%S')
+        elif val is not None and isinstance(val, str) and '.' in val:
+            lote_dict[campo] = val.split('.')[0]
+    return lote_dict
+
 def obtener_estado_lote(task_id):
     conn = obtener_conexion()
     cursor = obtener_cursor(conn)
     execute_query(cursor, "SELECT * FROM auditorias_lotes WHERE id = ?", (task_id,))
     row = fetchone_dict(cursor)
     conn.close()
-    return row
+    return _formatear_fechas_lote(row)
 
 def obtener_ultimo_archivo_auditado(task_id):
     conn = obtener_conexion()
@@ -456,22 +486,92 @@ def obtener_resultados_lote(task_id):
 def listar_lotes_auditoria():
     conn = obtener_conexion()
     cursor = obtener_cursor(conn)
+    
+    # Obtener límite de historial configurado (default: 20, o 0 para ilimitado)
+    limite = 20
     try:
-        if is_postgres:
-            cursor.execute("SELECT id FROM auditorias_lotes ORDER BY fecha_inicio DESC OFFSET 12")
-        else:
-            cursor.execute("SELECT id FROM auditorias_lotes ORDER BY fecha_inicio DESC LIMIT -1 OFFSET 12")
-        
-        lotes_viejos = cursor.fetchall()
-        for lote in lotes_viejos:
-            execute_query(cursor, "DELETE FROM auditoria_resultados WHERE auditoria_id = ?", (dict(lote)['id'],))
-            execute_query(cursor, "DELETE FROM auditorias_lotes WHERE id = ?", (dict(lote)['id'],))
-        if lotes_viejos:
-            conn.commit()
+        execute_query(cursor, "SELECT valor FROM estado_sistema WHERE clave = 'limite_historial_lotes'")
+        row_cfg = fetchone_dict(cursor)
+        if row_cfg and row_cfg.get('valor'):
+            limite = int(row_cfg['valor'])
+    except Exception:
+        limite = 20
+
+    try:
+        if limite > 0:
+            if is_postgres:
+                cursor.execute(f"SELECT id FROM auditorias_lotes ORDER BY fecha_inicio DESC OFFSET {limite}")
+            else:
+                cursor.execute(f"SELECT id FROM auditorias_lotes ORDER BY fecha_inicio DESC LIMIT -1 OFFSET {limite}")
+            
+            lotes_viejos = cursor.fetchall()
+            for lote in lotes_viejos:
+                execute_query(cursor, "DELETE FROM auditoria_resultados WHERE auditoria_id = ?", (dict(lote)['id'],))
+                execute_query(cursor, "DELETE FROM auditorias_lotes WHERE id = ?", (dict(lote)['id'],))
+            if lotes_viejos:
+                conn.commit()
     except Exception as e:
         pass
 
     cursor.execute("SELECT * FROM auditorias_lotes ORDER BY fecha_inicio DESC")
-    rows = [dict(r) for r in cursor.fetchall()]
+    rows = [_formatear_fechas_lote(dict(r)) for r in cursor.fetchall()]
+
+    # Watchdog preventivo: si un lote figura 'procesando', verificar si realmente está activo en Celery
+    try:
+        hay_procesando = any(r['estado'] == 'procesando' for r in rows)
+        if hay_procesando:
+            from celery_app import celery
+            inspect = celery.control.inspect()
+            active_data = inspect.active() or {}
+            reserved_data = inspect.reserved() or {}
+            
+            ids_activos = set()
+            for worker, tasks in active_data.items():
+                for t in tasks:
+                    args = t.get('args', [])
+                    if args:
+                        ids_activos.add(str(args[0]))
+            for worker, tasks in reserved_data.items():
+                for t in tasks:
+                    args = t.get('args', [])
+                    if args:
+                        ids_activos.add(str(args[0]))
+
+            # Si el lote dice 'procesando' pero su ID no está en Celery activo ni reservado, cancelarlo automáticamente
+            for r in rows:
+                if r['estado'] == 'procesando' and r['id'] not in ids_activos:
+                    execute_query(cursor, "UPDATE auditorias_lotes SET estado = 'cancelado', fecha_fin = CURRENT_TIMESTAMP WHERE id = ?", (r['id'],))
+                    conn.commit()
+                    r['estado'] = 'cancelado'
+    except Exception:
+        pass
+
     conn.close()
     return rows
+
+def eliminar_lote_auditoria(task_id):
+    """Elimina permanentemente una auditoría y todos sus registros asociados."""
+    conn = obtener_conexion()
+    cursor = obtener_cursor(conn)
+    try:
+        execute_query(cursor, "DELETE FROM auditoria_resultados WHERE auditoria_id = ?", (task_id,))
+        execute_query(cursor, "DELETE FROM auditorias_lotes WHERE id = ?", (task_id,))
+        conn.commit()
+        return True, f"Auditoría {task_id[:8]} eliminada correctamente."
+    except Exception as e:
+        return False, f"Error al eliminar auditoría: {e}"
+    finally:
+        conn.close()
+
+def cancelar_lote_auditoria(task_id):
+    """Marca un lote en estado cancelado inmediatamente en la base de datos."""
+    conn = obtener_conexion()
+    cursor = obtener_cursor(conn)
+    try:
+        execute_query(cursor, "UPDATE auditorias_lotes SET estado = 'cancelado', fecha_fin = CURRENT_TIMESTAMP WHERE id = ?", (task_id,))
+        conn.commit()
+        return True, f"Auditoría {task_id[:8]} cancelada."
+    except Exception as e:
+        return False, f"Error al cancelar auditoría: {e}"
+    finally:
+        conn.close()

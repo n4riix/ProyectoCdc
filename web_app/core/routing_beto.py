@@ -74,6 +74,9 @@ def inicializar_motor_beto(force_cpu=True):
     if _MODELO_BETO is not None:
         return _MODELO_BETO, _TOKENIZER_BETO, _ID2LABEL, _MODELO_NOTARIAL, _VECT_NOTARIAL
 
+    if not os.path.isdir(MODELO_BETO_PATH):
+        return None, None, None, None, None
+
     try:
         from transformers import AutoTokenizer, AutoModelForSequenceClassification
 
